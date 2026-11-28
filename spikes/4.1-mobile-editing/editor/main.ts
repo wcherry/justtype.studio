@@ -25,7 +25,7 @@ type Outbound =
   /** Reader mode: which page of how many, for the progress dots. */
   | { kind: 'pages'; page: number; pages: number }
   /** A key the app acts on, pressed while the page has the keyboard. */
-  | { kind: 'key'; key: 'room' | 'escape' }
+  | { kind: 'key'; key: 'room' | 'escape' | 'find' }
 
 declare global {
   interface Window {
@@ -248,6 +248,10 @@ document.addEventListener('keydown', (event) => {
   if (mod && event.shiftKey && event.key.toLowerCase() === 'f') {
     event.preventDefault()
     send({ kind: 'key', key: 'room' })
+  } else if (mod && !event.shiftKey && event.key.toLowerCase() === 'f') {
+    // Find in the book, as on the web, rather than the browser's own find.
+    event.preventDefault()
+    send({ kind: 'key', key: 'find' })
   } else if (event.key === 'Escape') {
     send({ kind: 'key', key: 'escape' })
   }

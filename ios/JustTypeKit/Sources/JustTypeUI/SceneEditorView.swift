@@ -96,6 +96,7 @@ struct SceneEditorView: View {
                     switch key {
                     case "room": room.toggle()
                     case "escape": if room { room = false }
+                    case "find": if !room { tool = .find }
                     default: break
                     }
                 }
@@ -131,6 +132,8 @@ struct SceneEditorView: View {
                 Button("Underline") { send("underline") }.keyboardShortcut("u")
                 Button("Save now") { Task { await save(createRevision: true) } }
                     .keyboardShortcut("s")
+                Button("Find in the book") { tool = .find }
+                    .keyboardShortcut("f")
                 // The web's shortcut, for when the page does not have the keyboard.
                 Button("Writing room") { room.toggle() }
                     .keyboardShortcut("f", modifiers: [.command, .shift])
