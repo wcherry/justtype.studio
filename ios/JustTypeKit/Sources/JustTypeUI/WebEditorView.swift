@@ -384,6 +384,22 @@ public final class EditorHandle {
         return (found as? Bool) ?? false
     }
 
+    /// Selects the next place the words appear after the selection, or the one
+    /// before it, going round at the ends. Which of how many, or nil when
+    /// they are not in this scene.
+    public func findNext(_ query: String, backwards: Bool = false) async -> (index: Int, count: Int)? {
+        guard
+            let raw = try? await webView?.callAsyncJavaScript(
+                "return window.justtype.findNext(query, backwards) ?? false",
+                arguments: ["query": query, "backwards": backwards], in: nil, contentWorld: .page
+            ),
+            let found = raw as? [String: Any],
+            let index = found["index"] as? Int,
+            let count = found["count"] as? Int
+        else { return nil }
+        return (index, count)
+    }
+
     /// Finds these words once the next scene is on the page: opening a scene
     /// and finding in it are one gesture to the writer.
     public func findWhenLoaded(_ query: String) {

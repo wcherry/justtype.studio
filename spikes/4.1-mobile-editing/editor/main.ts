@@ -11,6 +11,9 @@
 import { Editor } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
 import Underline from '@tiptap/extension-underline'
+import { Extension } from '@tiptap/core'
+import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state'
+import { Decoration, DecorationSet } from '@tiptap/pm/view'
 // The web app's own, so focus and typewriter behave the same on every device,
 // and a suggestion lands in the text by the same rules.
 import { FocusMode } from '../../../web/src/editor/focusMode'
@@ -48,6 +51,11 @@ declare global {
       select: (from: number, to: number) => void
       /** Selects the first place these words appear, ignoring case. False if nowhere. */
       selectText: (query: string) => boolean
+      /**
+       * Selects the next place these words appear after the selection, or the
+       * one before it, going round at the ends. Which of how many, or null.
+       */
+      findNext: (query: string, backwards: boolean) => { index: number; count: number } | null
       /** What the assistant is handed: the passage, and the scene either side. */
       snapshot: () => ReturnType<typeof snapshot>
       /** Puts a suggestion in as one undoable step; a reason when it cannot. */
@@ -65,9 +73,43 @@ function send(message: Outbound) {
   else (window.__sent ??= []).push(message)
 }
 
+/**
+ * The match find is on, marked so it shows while the search field keeps the
+ * keyboard — a selection in a page without focus is not drawn. Gone as soon
+ * as the text changes, or find moves on.
+ */
+const findKey = new PluginKey<{ from: number; to: number } | null>('findMatch')
+const FindMatch = Extension.create({
+  name: 'findMatch',
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        key: findKey,
+        state: {
+          init: () => null,
+          apply(tr, value) {
+            const meta = tr.getMeta(findKey)
+            if (meta !== undefined) return meta
+            return tr.docChanged ? null : value
+          },
+        },
+        props: {
+          decorations(state) {
+            const match = findKey.getState(state)
+            if (!match) return DecorationSet.empty
+            return DecorationSet.create(state.doc, [
+              Decoration.inline(match.from, match.to, { class: 'find-match' }),
+            ])
+          },
+        },
+      }),
+    ]
+  },
+})
+
 const editor = new Editor({
   element: document.querySelector('#editor')!,
-  extensions: [StarterKit, Underline, FocusMode, TypewriterScrolling],
+  extensions: [StarterKit, Underline, FocusMode, TypewriterScrolling, FindMatch],
   content: { type: 'doc', content: [{ type: 'paragraph' }] },
   onUpdate({ editor }) {
     send({
@@ -162,22 +204,32 @@ window.justtype = {
   },
 
   selectText: (query) => {
-    const wanted = query.trim().toLowerCase()
-    if (!wanted) return false
-    let found: { from: number; to: number } | null = null
-    // Block by block, so a match never spans the gap between two paragraphs,
-    // and the positions are ProseMirror's rather than a string's.
-    editor.state.doc.descendants((node, pos) => {
-      if (found) return false
-      if (!node.isTextblock) return true
-      const text = node.textBetween(0, node.content.size, undefined, '\ufffc')
-      const at = text.toLowerCase().indexOf(wanted)
-      if (at >= 0) found = { from: pos + 1 + at, to: pos + 1 + at + wanted.length }
-      return false
-    })
-    if (!found) return false
-    window.justtype.select(found.from, found.to)
+    const [first] = matches(query)
+    if (!first) return false
+    window.justtype.select(first.from, first.to)
     return true
+  },
+
+  findNext: (query, backwards) => {
+    const all = matches(query)
+    if (all.length === 0) return null
+    const { from, to } = editor.state.selection
+    let index = backwards
+      ? all.map((m) => m.from < from).lastIndexOf(true)
+      : all.findIndex((m) => m.from >= to && !(m.from === from && m.to === to))
+    // Round at the ends, as find does everywhere else.
+    if (index < 0) index = backwards ? all.length - 1 : 0
+    // Selected and marked, but without taking the keyboard: the writer is
+    // still in the search field, and a second Return there must find again
+    // rather than break the paragraph.
+    const match = all[index]
+    editor.view.dispatch(
+      editor.state.tr
+        .setSelection(TextSelection.create(editor.state.doc, match.from, match.to))
+        .setMeta(findKey, match)
+        .scrollIntoView(),
+    )
+    return { index, count: all.length }
   },
 
   snapshot: () => snapshot(editor as never),
@@ -228,6 +280,26 @@ window.justtype = {
     })
     return out
   },
+}
+
+/**
+ * Every place the words appear, in order, ignoring case. Block by block, so a
+ * match never spans the gap between two paragraphs, and the positions are
+ * ProseMirror's rather than a string's.
+ */
+function matches(query: string): { from: number; to: number }[] {
+  const wanted = query.trim().toLowerCase()
+  if (!wanted) return []
+  const out: { from: number; to: number }[] = []
+  editor.state.doc.descendants((node, pos) => {
+    if (!node.isTextblock) return true
+    const text = node.textBetween(0, node.content.size, undefined, '\ufffc').toLowerCase()
+    for (let at = text.indexOf(wanted); at >= 0; at = text.indexOf(wanted, at + wanted.length)) {
+      out.push({ from: pos + 1 + at, to: pos + 1 + at + wanted.length })
+    }
+    return false
+  })
+  return out
 }
 
 function reportPages() {

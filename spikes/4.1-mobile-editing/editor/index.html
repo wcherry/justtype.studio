@@ -32,6 +32,9 @@
          between paragraphs does not flicker at typing speed. */
       .ProseMirror .is-dimmed { opacity: 0.28; transition: opacity 180ms ease-out; }
       @media (prefers-reduced-motion: reduce) { .ProseMirror .is-dimmed { transition: none; } }
+      /* The match find is on: drawn as well as selected, since a page
+         without the keyboard does not draw its selection. */
+      .ProseMirror .find-match { background: rgba(255, 204, 0, 0.45); border-radius: 2px; }
       /* The writing room: a column of comfortable measure in the middle of the
          screen, with room above it now the bars have gone. */
       body.room .ProseMirror {

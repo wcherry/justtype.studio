@@ -12,7 +12,7 @@ export default defineConfig({
   resolve: {
     // Only the specifiers this entry names. A pattern would rewrite the
     // packages' own internal imports too, and pnpm does not hoist those.
-    alias: ['core', 'starter-kit', 'extension-underline'].map((name) => ({
+    alias: ['core', 'starter-kit', 'extension-underline', 'pm'].map((name) => ({
       find: `@tiptap/${name}`,
       replacement: resolve(__dirname, `../../../web/node_modules/@tiptap/${name}`),
     })),

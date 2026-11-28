@@ -14,21 +14,75 @@ struct FindView: View {
     @State private var hits: [API.SceneHit]?
     @State private var problem: String?
     @FocusState private var focused: Bool
+    /// Where the writer is among the matches in the open scene, once they
+    /// step through them: "2 of 5", or that there are none here.
+    @State private var position: String?
 
     var body: some View {
         VStack(spacing: 0) {
-            TextField("Find in this book…", text: $query)
-                .textFieldStyle(.roundedBorder)
-                .focused($focused)
-                .submitLabel(.search)
-                .autocorrectionDisabled()
-                .accessibilityLabel("Find in the book")
-                .padding(.horizontal)
-                .padding(.vertical, 8)
+            HStack(spacing: 6) {
+                TextField("Find in this book…", text: $query)
+                    .textFieldStyle(.roundedBorder)
+                    .focused($focused)
+                    .submitLabel(.search)
+                    .autocorrectionDisabled()
+                    .accessibilityLabel("Find in the book")
+                    // Return steps to the next match in the open scene, as find
+                    // does everywhere; ⇧Return to the one before.
+                    .onSubmit {
+                        step(backwards: false)
+                        focused = true
+                    }
+                Button { step(backwards: true) } label: {
+                    Image(systemName: "chevron.up").frame(minWidth: 30, minHeight: 30)
+                }
+                .accessibilityLabel("Previous match in this scene")
+                .keyboardShortcut(.return, modifiers: [.shift])
+                .disabled(empty)
+                Button { step(backwards: false) } label: {
+                    Image(systemName: "chevron.down").frame(minWidth: 30, minHeight: 30)
+                }
+                .accessibilityLabel("Next match in this scene")
+                .disabled(empty)
+            }
+            .buttonStyle(.borderless)
+            .padding(.horizontal)
+            .padding(.top, 8)
+            if let position {
+                Text(position)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+                    .padding(.top, 4)
+                    .accessibilityAddTraits(.updatesFrequently)
+            }
+            Spacer().frame(height: 8)
             results
         }
         .onAppear { focused = true }
-        .task(id: query) { await search() }
+        .task(id: query) {
+            position = nil
+            await search()
+        }
+    }
+
+    private var empty: Bool { query.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    /// The next or previous match in the scene open now.
+    private func step(backwards: Bool) {
+        let wanted = query.trimmingCharacters(in: .whitespaces)
+        guard !wanted.isEmpty else { return }
+        Task {
+            if let found = await context.handle.findNext(wanted, backwards: backwards) {
+                position = "\(found.index + 1) of \(found.count) in this scene"
+            } else {
+                position = "Not in this scene"
+            }
+            #if os(iOS)
+                if let position { UIAccessibility.post(notification: .announcement, argument: position) }
+            #endif
+        }
     }
 
     private var results: some View {
