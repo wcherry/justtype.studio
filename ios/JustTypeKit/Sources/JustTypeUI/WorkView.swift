@@ -17,24 +17,116 @@ struct WorkView: View {
     @State private var selected: API.Scene?
     @Environment(\.horizontalSizeClass) private var sizeClass
 
+    /// The open scene as the editor holds it, for the tools beside it.
+    @StateObject private var editorState = EditorState()
+    @State private var handle = EditorHandle()
+    /// The tool open beside the page, kept across scenes as the web keeps it.
+    @State private var tool: EditorTool?
+    /// The writing room: nothing on screen but the words.
+    @State private var room = false
+    /// Kept on the device, as the web keeps them in the browser.
+    @AppStorage("editor.focusMode") private var focusMode = false
+    @AppStorage("editor.typewriter") private var typewriter = false
+
     var body: some View {
         Group {
             if sizeClass == .regular {
-                HStack(spacing: 0) {
-                    outlineList
-                        .frame(width: 320)
-                    Divider()
-                    detail
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                GeometryReader { geometry in
+                    HStack(spacing: 0) {
+                        // The page keeps a readable width: with a panel open on an
+                        // iPad in portrait, the outline steps aside rather than
+                        // leaving the paragraph a word or two wide.
+                        if !room && (tool?.isPanel != true || geometry.size.width >= 320 + 360 + 480) {
+                            outlineList
+                                .frame(width: 320)
+                            Divider()
+                        }
+                        detail
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        if let open = tool, open.isPanel {
+                            Divider()
+                            ToolPanel(tool: open, context: context, embedded: true) { tool = nil }
+                                .frame(width: 360)
+                                .transition(.move(edge: .trailing))
+                        }
+                    }
+                    .animation(.easeOut(duration: 0.2), value: tool)
                 }
             } else {
                 outlineList
                     .navigationDestination(item: $selected) { scene in
                         editor(for: scene)
+                            .toolPanel(tool: $tool, context: context)
                     }
             }
         }
         .task { await load() }
+        .task { await session.loadFeatures() }
+        // Keyboard shortcuts, for an iPad with a keyboard attached. Moving
+        // between scenes without reaching for the screen is most of what makes
+        // one usable for a day's work — in the writing room too, where the
+        // outline is put away.
+        .background {
+            VStack {
+                Button("Next scene") { step(1) }
+                    .keyboardShortcut(.downArrow, modifiers: [.command, .option])
+                Button("Previous scene") { step(-1) }
+                    .keyboardShortcut(.upArrow, modifiers: [.command, .option])
+            }
+            .opacity(0)
+            .accessibilityHidden(true)
+        }
+        .onChange(of: room) {
+            // The room is the page alone; a panel beside it is not.
+            if room { tool = nil }
+            #if os(iOS)
+                UIAccessibility.post(
+                    notification: .announcement,
+                    argument: room ? "Writing room. Nothing but the words." : "Left the writing room."
+                )
+            #endif
+        }
+        // No scene, no room: it is a way of looking at one.
+        .onChange(of: selected) { if selected == nil { room = false } }
+    }
+
+    /// What the tools are told about the editor, built fresh each time either
+    /// changes.
+    private var context: ToolContext {
+        let scene = editorState.scene
+        return ToolContext(
+            workId: workId,
+            outline: outline,
+            scene: scene?.id == selected?.id ? scene : nil,
+            selection: editorState.selection,
+            handle: handle,
+            writable: scene.map { outline?.canWrite(chapterId: $0.chapterId) ?? true } ?? false,
+            compact: sizeClass != .regular,
+            openScene: { id, find in open(sceneId: id, find: find) },
+            flush: { await editorState.flush() },
+            reload: { await editorState.reload() },
+            sceneUpdated: { updated in
+                editorState.scene?.summary = updated.summary
+                editorState.scene?.pov = updated.pov
+                editorState.scene?.location = updated.location
+                editorState.scene?.storyDate = updated.storyDate
+                Task { await load() }
+            }
+        )
+    }
+
+    /// Opens a scene from a tool — a search result, a task — and finds the
+    /// words in it when there are some. On a phone the panel is a sheet over
+    /// the page, so it gets out of the way.
+    private func open(sceneId: String, find: String?) {
+        guard let target = scenes.first(where: { $0.id == sceneId }) else { return }
+        if sizeClass != .regular { tool = nil }
+        if target.id == selected?.id {
+            if let find { Task { await handle.selectText(find) } }
+        } else {
+            if let find { handle.findWhenLoaded(find) }
+            selected = target
+        }
     }
 
     @ViewBuilder
@@ -54,7 +146,13 @@ struct WorkView: View {
         SceneEditorView(
             sceneId: scene.id,
             title: name(of: scene),
-            editable: outline?.canWrite(chapterId: scene.chapterId) ?? true
+            editable: outline?.canWrite(chapterId: scene.chapterId) ?? true,
+            state: editorState,
+            handle: handle,
+            tool: $tool,
+            room: $room,
+            focusMode: $focusMode,
+            typewriter: $typewriter
         )
         .id(scene.id)
     }
@@ -148,18 +246,6 @@ struct WorkView: View {
             }
         }
         .refreshable { await load() }
-        // Keyboard shortcuts, for an iPad with a keyboard attached. Moving
-        // between scenes without reaching for the screen is most of what makes
-        // one usable for a day's work.
-        .background {
-            VStack {
-                Button("Next scene") { step(1) }
-                    .keyboardShortcut(.downArrow, modifiers: [.command, .option])
-                Button("Previous scene") { step(-1) }
-                    .keyboardShortcut(.upArrow, modifiers: [.command, .option])
-            }
-            .opacity(0)
-        }
     }
 
     /// Scenes in reading order, which is the order the keyboard walks them in.
@@ -181,5 +267,109 @@ struct WorkView: View {
 
     private func load() async {
         outline = await session.sync.outline(workId: workId)?.outline
+    }
+}
+
+extension View {
+    /// The open tool as a sheet over the page, for a phone — or wherever there
+    /// is no room for a column beside it. An iPad lays the column out itself:
+    /// an inspector inside a pushed page took the page off the stack with it.
+    func toolPanel(tool: Binding<EditorTool?>, context: ToolContext) -> some View {
+        sheet(item: Binding(
+            get: { tool.wrappedValue?.isPanel == true ? tool.wrappedValue : nil },
+            set: { if $0 == nil { tool.wrappedValue = nil } }
+        )) { open in
+            ToolPanel(tool: open, context: context) { tool.wrappedValue = nil }
+                .presentationDetents([.medium, .large])
+                .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+        }
+    }
+}
+
+/// The editor on its own, as "start writing" opens it: no outline beside it,
+/// but the same tools and the same room. Opening another scene from a tool
+/// opens it here.
+struct StandaloneSceneEditor: View {
+    let sceneId: String
+    let title: String
+
+    @EnvironmentObject private var session: SessionStore
+    @StateObject private var editorState = EditorState()
+    @State private var handle = EditorHandle()
+    @State private var tool: EditorTool?
+    @State private var room = false
+    @State private var outline: API.OutlineResponse?
+    /// The scene showing now: the one asked for, until a tool opens another.
+    @State private var openId: String?
+    @AppStorage("editor.focusMode") private var focusMode = false
+    @AppStorage("editor.typewriter") private var typewriter = false
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    private var current: String { openId ?? sceneId }
+
+    var body: some View {
+        SceneEditorView(
+            sceneId: current,
+            title: current == sceneId ? title : name(of: current),
+            editable: editable,
+            state: editorState,
+            handle: handle,
+            tool: $tool,
+            room: $room,
+            focusMode: $focusMode,
+            typewriter: $typewriter
+        )
+        .id(current)
+        .toolPanel(tool: $tool, context: context)
+        .task(id: editorState.scene?.workId) {
+            guard let workId = editorState.scene?.workId, outline?.id != workId else { return }
+            outline = await session.sync.outline(workId: workId)?.outline
+        }
+        .task { await session.loadFeatures() }
+        .onChange(of: room) { if room { tool = nil } }
+    }
+
+    private var editable: Bool {
+        guard let chapterId = editorState.scene?.chapterId else { return true }
+        return outline?.canWrite(chapterId: chapterId) ?? true
+    }
+
+    private func name(of id: String) -> String {
+        for chapter in outline?.chapters ?? [] {
+            if let index = chapter.scenes.firstIndex(where: { $0.id == id }) {
+                return Naming.scene(chapter.scenes[index].title, number: index + 1, role: chapter.role)
+            }
+        }
+        return "Scene"
+    }
+
+    private var context: ToolContext {
+        let scene = editorState.scene?.id == current ? editorState.scene : nil
+        return ToolContext(
+            workId: scene?.workId ?? outline?.id ?? "",
+            outline: outline,
+            scene: scene,
+            selection: editorState.selection,
+            handle: handle,
+            writable: scene != nil && editable,
+            compact: sizeClass != .regular,
+            openScene: { id, find in
+                if sizeClass != .regular { tool = nil }
+                if id == current {
+                    if let find { Task { await handle.selectText(find) } }
+                } else {
+                    if let find { handle.findWhenLoaded(find) }
+                    openId = id
+                }
+            },
+            flush: { await editorState.flush() },
+            reload: { await editorState.reload() },
+            sceneUpdated: { updated in
+                editorState.scene?.summary = updated.summary
+                editorState.scene?.pov = updated.pov
+                editorState.scene?.location = updated.location
+                editorState.scene?.storyDate = updated.storyDate
+            }
+        )
     }
 }

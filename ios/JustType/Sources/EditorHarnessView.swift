@@ -18,7 +18,9 @@ struct EditorHarnessView: View {
     }
 
     @State private var document = EditorHarnessView.sample
-    @State private var words = 0
+    /// Counted from the document, as the scene editor counts a scene it
+    /// opens: loading a document is not an edit, so the page does not report one.
+    @State private var words = EditorHarnessView.sample.wordCount
     @State private var selection = (from: 0, to: 0)
     @State private var marks: Set<String> = []
     @State private var command: WebEditorView.Command?

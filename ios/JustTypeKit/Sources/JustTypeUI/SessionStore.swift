@@ -43,6 +43,15 @@ public final class SessionStore: ObservableObject {
     /// After a setting changes, so every screen reads the account's value.
     public func replaceUser(_ next: API.User) { user = next }
 
+    /// What the server can do — the assistant, summaries. Nil until asked, and
+    /// while it cannot be reached: a tool the server may not have is not shown.
+    @Published public private(set) var features: API.Features?
+
+    public func loadFeatures() async {
+        guard features == nil else { return }
+        features = try? await client.features()
+    }
+
     /// Called when the app comes back to the foreground, and after every save.
     public func catchUp() async {
         await refreshUnread()

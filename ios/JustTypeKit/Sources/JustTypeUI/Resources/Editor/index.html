@@ -28,8 +28,22 @@
       }
       body.paged .ProseMirror > * { scroll-snap-align: start; break-inside: avoid-column; }
       .ProseMirror blockquote { border-left: 2px solid currentColor; margin: 0 0 1.1em; padding-left: 12px; opacity: 0.8; }
+      /* Focus mode: the web's, with its transition, so an instant swap
+         between paragraphs does not flicker at typing speed. */
+      .ProseMirror .is-dimmed { opacity: 0.28; transition: opacity 180ms ease-out; }
+      @media (prefers-reduced-motion: reduce) { .ProseMirror .is-dimmed { transition: none; } }
+      /* The match find is on: drawn as well as selected, since a page
+         without the keyboard does not draw its selection. */
+      .ProseMirror .find-match { background: rgba(255, 204, 0, 0.45); border-radius: 2px; }
+      /* The writing room: a column of comfortable measure in the middle of the
+         screen, with room above it now the bars have gone. */
+      body.room .ProseMirror {
+        max-width: 38em;
+        margin: 0 auto;
+        padding-top: calc(48px + env(safe-area-inset-top, 0px));
+      }
     </style>
-    <script type="module" crossorigin src="./assets/index-F_NhG-eo.js"></script>
+    <script type="module" crossorigin src="./assets/index-BbN14xWC.js"></script>
   </head>
   <body>
     <div id="editor"></div>

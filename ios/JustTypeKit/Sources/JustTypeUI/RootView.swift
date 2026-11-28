@@ -49,7 +49,7 @@ public struct RootView: View {
         // front of the writer, not somewhere three taps into a hierarchy.
         .sheet(item: $startWriting) { scene in
             NavigationStack {
-                SceneEditorView(sceneId: scene.id, title: scene.title)
+                StandaloneSceneEditor(sceneId: scene.id, title: scene.title)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("Done") { startWriting = nil }
