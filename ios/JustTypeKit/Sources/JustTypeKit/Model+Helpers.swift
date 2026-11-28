@@ -60,6 +60,10 @@ public extension API.OutlineResponse {
     /// Writing, not suggesting: the server asks for write access.
     var canKeepNotebook: Bool { rank >= 2 }
 
+    /// Add, order or remove chapters: writing the whole book, not some of
+    /// its chapters. The server asks the same before it makes one.
+    var canShape: Bool { rank >= 2 && access?.chapterIds == nil }
+
     /// Snapshots, publications and who is on the book.
     var isOwner: Bool { (access?.role ?? .owner) == .owner }
 }

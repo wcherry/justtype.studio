@@ -146,7 +146,12 @@ struct SceneEditorView: View {
             .accessibilityHidden(true)
         }
         // An untitled scene keeps the name it was opened under, "Scene 2".
-        .navigationTitle(scene.map { Naming.isUntitled($0.title) ? title : $0.title } ?? title)
+        // The shared copy first: a rename in the outline lands there, and the
+        // title follows it without the scene being read again.
+        .navigationTitle(
+            (state.scene?.id == sceneId ? state.scene?.title : scene?.title)
+                .map { Naming.isUntitled($0) ? title : $0 } ?? title
+        )
         .alert("This scene changed somewhere else", isPresented: $showConflict) {
             Button("Reload it") {
                 Task {

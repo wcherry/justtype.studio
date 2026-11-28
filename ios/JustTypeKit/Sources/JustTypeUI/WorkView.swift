@@ -27,6 +27,11 @@ struct WorkView: View {
     /// Kept on the device, as the web keeps them in the browser.
     @AppStorage("editor.focusMode") private var focusMode = false
     @AppStorage("editor.typewriter") private var typewriter = false
+    /// The scene being renamed, and the name being typed for it.
+    @State private var renaming: API.Scene?
+    @State private var newName = ""
+    /// Something the outline could not do — add a chapter, rename a scene.
+    @State private var outlineProblem: String?
 
     var body: some View {
         Group {
@@ -72,6 +77,10 @@ struct WorkView: View {
                     .keyboardShortcut(.downArrow, modifiers: [.command, .option])
                 Button("Previous scene") { step(-1) }
                     .keyboardShortcut(.upArrow, modifiers: [.command, .option])
+                if outline?.canShape == true {
+                    Button("Add chapter") { Task { await addChapter() } }
+                        .keyboardShortcut("n", modifiers: [.command, .shift])
+                }
             }
             .opacity(0)
             .accessibilityHidden(true)
@@ -167,6 +176,51 @@ struct WorkView: View {
         selected = created
     }
 
+    /// A new chapter is untitled too — "Chapter 4" — and opens on a first
+    /// scene, so the writer lands on a page rather than on an empty heading.
+    /// Adding one needs the network, as adding a scene does.
+    private func addChapter() async {
+        let chapter: API.Chapter
+        do {
+            chapter = try await session.client.createChapter(workId: workId, title: "")
+        } catch {
+            outlineProblem = ToolProblem.message(error, fallback: "Could not add a chapter.")
+            return
+        }
+        // A chapter and its first scene are one step to the writer: if the
+        // scene cannot be made, the chapter is taken back rather than left
+        // half-made in the outline.
+        do {
+            let scene = try await session.client.createScene(chapterId: chapter.id, title: "")
+            await load()
+            selected = scene
+        } catch {
+            try? await session.client.deleteChapter(id: chapter.id)
+            await load()
+            outlineProblem = ToolProblem.message(error, fallback: "Could not add a chapter.")
+        }
+    }
+
+    /// The web's rules for a scene's name. Trimmed; left as the default it was
+    /// shown as ("Scene 3"), or emptied, it stays untitled; unchanged, nothing
+    /// is sent.
+    private func rename(_ scene: API.Scene, to typed: String) async {
+        guard let next = Naming.renamed(typed: typed, shown: name(of: scene), current: scene.title)
+        else { return }
+        do {
+            let updated = try await session.client.updateScene(id: scene.id, title: next)
+            if selected?.id == scene.id {
+                selected = updated
+                // The open editor shows the new name without reloading — the
+                // caret and anything unsaved stay where they are.
+                editorState.scene?.title = updated.title
+            }
+            await load()
+        } catch {
+            outlineProblem = ToolProblem.message(error, fallback: "Could not rename that scene.")
+        }
+    }
+
     /// A scene's title, or "Scene 2" for where it sits in its chapter.
     private func name(of scene: API.Scene) -> String {
         guard Naming.isUntitled(scene.title) else { return scene.title }
@@ -207,6 +261,18 @@ struct WorkView: View {
                                 sizeClass == .regular && selected?.id == scene.id
                                     ? Color.accentColor.opacity(0.15) : nil
                             )
+                            // A long press, a right-click, or VoiceOver's actions:
+                            // one menu for all three, with room for more later.
+                            .contextMenu {
+                                if outline.canWrite(chapterId: chapter.id) {
+                                    Button("Rename", systemImage: "pencil") { startRenaming(scene) }
+                                }
+                            }
+                            .accessibilityActions {
+                                if outline.canWrite(chapterId: chapter.id) {
+                                    Button("Rename") { startRenaming(scene) }
+                                }
+                            }
                         }
                         Button {
                             Task { await addScene(to: chapter) }
@@ -228,9 +294,37 @@ struct WorkView: View {
                         }
                     }
                 }
+                // After the last chapter's "Add scene": where the next chapter goes.
+                if outline.canShape {
+                    Section {
+                        Button {
+                            Task { await addChapter() }
+                        } label: {
+                            Label("Add chapter", systemImage: "plus")
+                                .font(.footnote)
+                        }
+                        .accessibilityIdentifier("outline.addChapter")
+                    }
+                }
             } else {
                 ProgressView()
             }
+        }
+        .sheet(item: $renaming) { scene in
+            RenameSceneSheet(shown: name(of: scene), name: $newName) {
+                renaming = nil
+                Task { await rename(scene, to: newName) }
+            } cancel: {
+                renaming = nil
+            }
+        }
+        .alert("That did not work", isPresented: Binding(
+            get: { outlineProblem != nil },
+            set: { if !$0 { outlineProblem = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(outlineProblem ?? "")
         }
         .navigationTitle(outline?.title ?? title)
         .toolbar {
@@ -246,6 +340,13 @@ struct WorkView: View {
             }
         }
         .refreshable { await load() }
+    }
+
+    private func startRenaming(_ scene: API.Scene) {
+        // The name as it is shown, selected, so typing replaces it and
+        // emptying it goes back to the number — as on the web.
+        newName = name(of: scene)
+        renaming = scene
     }
 
     /// Scenes in reading order, which is the order the keyboard walks them in.
@@ -373,3 +474,108 @@ struct StandaloneSceneEditor: View {
         )
     }
 }
+
+/// A scene's name, to change. The whole name is selected when it opens, so
+/// typing replaces it; Return saves, Escape or Cancel leaves it as it was.
+private struct RenameSceneSheet: View {
+    let shown: String
+    @Binding var name: String
+    let save: () -> Void
+    let cancel: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    SelectedTextField(placeholder: shown, text: $name, onSubmit: save)
+                        .accessibilityLabel("Scene name")
+                } footer: {
+                    Text("Leave it empty to go back to its number.")
+                }
+            }
+            .navigationTitle("Rename scene")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", action: cancel)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Rename", action: save)
+                }
+            }
+        }
+        .presentationDetents([.height(220)])
+    }
+}
+
+#if os(iOS)
+    /// A text field that takes the keyboard and selects all it holds as soon as
+    /// it is on screen. SwiftUI's own focus could not be made to do either
+    /// reliably in a sheet; UIKit's first responder can.
+    struct SelectedTextField: UIViewRepresentable {
+        let placeholder: String
+        @Binding var text: String
+        let onSubmit: () -> Void
+
+        func makeUIView(context: Context) -> UITextField {
+            let field = UITextField()
+            field.placeholder = placeholder
+            field.text = text
+            field.font = .preferredFont(forTextStyle: .body)
+            field.adjustsFontForContentSizeCategory = true
+            field.returnKeyType = .done
+            field.clearButtonMode = .whileEditing
+            field.delegate = context.coordinator
+            field.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
+            context.coordinator.focus(field)
+            return field
+        }
+
+        func updateUIView(_ field: UITextField, context: Context) {
+            context.coordinator.parent = self
+            if field.text != text { field.text = text }
+        }
+
+        func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+        final class Coordinator: NSObject, UITextFieldDelegate {
+            var parent: SelectedTextField
+
+            init(_ parent: SelectedTextField) { self.parent = parent }
+
+            /// Tried until the field is in a window and has the keyboard: a
+            /// sheet is still arriving when the field is made.
+            func focus(_ field: UITextField, attempt: Int = 0) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak field] in
+                    guard let field else { return }
+                    if field.window != nil, field.becomeFirstResponder() {
+                        field.selectAll(nil)
+                    } else if attempt < 20 {
+                        self.focus(field, attempt: attempt + 1)
+                    }
+                }
+            }
+
+            @objc func changed(_ field: UITextField) {
+                parent.text = field.text ?? ""
+            }
+
+            func textFieldShouldReturn(_ field: UITextField) -> Bool {
+                parent.onSubmit()
+                return false
+            }
+        }
+    }
+#else
+    struct SelectedTextField: View {
+        let placeholder: String
+        @Binding var text: String
+        let onSubmit: () -> Void
+
+        var body: some View {
+            TextField(placeholder, text: $text).onSubmit(onSubmit)
+        }
+    }
+#endif

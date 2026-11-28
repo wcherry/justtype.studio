@@ -5,6 +5,16 @@ import Foundation
 /// chapter — so the name follows it when it moves, until the writer names it.
 /// The web app and the server name them the same way.
 enum Naming {
+    /// What a scene should be called after a rename, by the web's rules — or
+    /// nil when nothing changes and nothing should be sent. Trimmed; left as
+    /// the default it was shown as ("Scene 3"), or emptied, it stays untitled.
+    static func renamed(typed: String, shown: String, current: String) -> String? {
+        let trimmed = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        let now = current.trimmingCharacters(in: .whitespacesAndNewlines)
+        let next = trimmed == shown ? now : trimmed
+        return next == now ? nil : next
+    }
+
     static func isUntitled(_ title: String) -> Bool {
         title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
