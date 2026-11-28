@@ -286,6 +286,12 @@ public struct APIClient: Sendable {
         try await send("POST", "works/\(workId)/chapters", body: ["title": title])
     }
 
+    /// Removes a chapter and its scenes. Used to take back a chapter whose
+    /// first scene could not be made, so an add either happens or does not.
+    public func deleteChapter(id: String) async throws {
+        let _: EmptyResponse = try await send("DELETE", "chapters/\(id)")
+    }
+
     /// `baseHash` is the `contentHash` this edit was made on top of. A mismatch
     /// comes back as `APIError.conflict`, which the caller resolves by reloading
     /// and re-sending — never by retrying blindly.

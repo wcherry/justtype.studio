@@ -187,11 +187,18 @@ struct WorkView: View {
             outlineProblem = ToolProblem.message(error, fallback: "Could not add a chapter.")
             return
         }
-        // The chapter is made; a scene that fails to follow it leaves an empty
-        // chapter, which is still a real one — shown, not hidden.
-        let scene = try? await session.client.createScene(chapterId: chapter.id, title: "")
-        await load()
-        if let scene { selected = scene }
+        // A chapter and its first scene are one step to the writer: if the
+        // scene cannot be made, the chapter is taken back rather than left
+        // half-made in the outline.
+        do {
+            let scene = try await session.client.createScene(chapterId: chapter.id, title: "")
+            await load()
+            selected = scene
+        } catch {
+            try? await session.client.deleteChapter(id: chapter.id)
+            await load()
+            outlineProblem = ToolProblem.message(error, fallback: "Could not add a chapter.")
+        }
     }
 
     /// The web's rules for a scene's name. Trimmed; left as the default it was
@@ -303,15 +310,13 @@ struct WorkView: View {
                 ProgressView()
             }
         }
-        .alert("Rename scene", isPresented: Binding(
-            get: { renaming != nil },
-            set: { if !$0 { renaming = nil } }
-        ), presenting: renaming) { scene in
-            TextField(name(of: scene), text: $newName)
-            Button("Rename") { Task { await rename(scene, to: newName) } }
-            Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text("Leave it empty to go back to its number.")
+        .sheet(item: $renaming) { scene in
+            RenameSceneSheet(shown: name(of: scene), name: $newName) {
+                renaming = nil
+                Task { await rename(scene, to: newName) }
+            } cancel: {
+                renaming = nil
+            }
         }
         .alert("That did not work", isPresented: Binding(
             get: { outlineProblem != nil },
@@ -338,9 +343,9 @@ struct WorkView: View {
     }
 
     private func startRenaming(_ scene: API.Scene) {
-        // An untitled scene starts empty, its number showing as the hint, so
-        // typing gives it a name rather than adding to "Scene 3".
-        newName = Naming.isUntitled(scene.title) ? "" : scene.title
+        // The name as it is shown, selected, so typing replaces it and
+        // emptying it goes back to the number — as on the web.
+        newName = name(of: scene)
         renaming = scene
     }
 
@@ -469,3 +474,108 @@ struct StandaloneSceneEditor: View {
         )
     }
 }
+
+/// A scene's name, to change. The whole name is selected when it opens, so
+/// typing replaces it; Return saves, Escape or Cancel leaves it as it was.
+private struct RenameSceneSheet: View {
+    let shown: String
+    @Binding var name: String
+    let save: () -> Void
+    let cancel: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    SelectedTextField(placeholder: shown, text: $name, onSubmit: save)
+                        .accessibilityLabel("Scene name")
+                } footer: {
+                    Text("Leave it empty to go back to its number.")
+                }
+            }
+            .navigationTitle("Rename scene")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", action: cancel)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Rename", action: save)
+                }
+            }
+        }
+        .presentationDetents([.height(220)])
+    }
+}
+
+#if os(iOS)
+    /// A text field that takes the keyboard and selects all it holds as soon as
+    /// it is on screen. SwiftUI's own focus could not be made to do either
+    /// reliably in a sheet; UIKit's first responder can.
+    struct SelectedTextField: UIViewRepresentable {
+        let placeholder: String
+        @Binding var text: String
+        let onSubmit: () -> Void
+
+        func makeUIView(context: Context) -> UITextField {
+            let field = UITextField()
+            field.placeholder = placeholder
+            field.text = text
+            field.font = .preferredFont(forTextStyle: .body)
+            field.adjustsFontForContentSizeCategory = true
+            field.returnKeyType = .done
+            field.clearButtonMode = .whileEditing
+            field.delegate = context.coordinator
+            field.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
+            context.coordinator.focus(field)
+            return field
+        }
+
+        func updateUIView(_ field: UITextField, context: Context) {
+            context.coordinator.parent = self
+            if field.text != text { field.text = text }
+        }
+
+        func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+        final class Coordinator: NSObject, UITextFieldDelegate {
+            var parent: SelectedTextField
+
+            init(_ parent: SelectedTextField) { self.parent = parent }
+
+            /// Tried until the field is in a window and has the keyboard: a
+            /// sheet is still arriving when the field is made.
+            func focus(_ field: UITextField, attempt: Int = 0) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak field] in
+                    guard let field else { return }
+                    if field.window != nil, field.becomeFirstResponder() {
+                        field.selectAll(nil)
+                    } else if attempt < 20 {
+                        self.focus(field, attempt: attempt + 1)
+                    }
+                }
+            }
+
+            @objc func changed(_ field: UITextField) {
+                parent.text = field.text ?? ""
+            }
+
+            func textFieldShouldReturn(_ field: UITextField) -> Bool {
+                parent.onSubmit()
+                return false
+            }
+        }
+    }
+#else
+    struct SelectedTextField: View {
+        let placeholder: String
+        @Binding var text: String
+        let onSubmit: () -> Void
+
+        var body: some View {
+            TextField(placeholder, text: $text).onSubmit(onSubmit)
+        }
+    }
+#endif
