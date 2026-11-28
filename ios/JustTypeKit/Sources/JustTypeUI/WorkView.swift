@@ -27,6 +27,11 @@ struct WorkView: View {
     /// Kept on the device, as the web keeps them in the browser.
     @AppStorage("editor.focusMode") private var focusMode = false
     @AppStorage("editor.typewriter") private var typewriter = false
+    /// The scene being renamed, and the name being typed for it.
+    @State private var renaming: API.Scene?
+    @State private var newName = ""
+    /// Something the outline could not do — add a chapter, rename a scene.
+    @State private var outlineProblem: String?
 
     var body: some View {
         Group {
@@ -72,6 +77,10 @@ struct WorkView: View {
                     .keyboardShortcut(.downArrow, modifiers: [.command, .option])
                 Button("Previous scene") { step(-1) }
                     .keyboardShortcut(.upArrow, modifiers: [.command, .option])
+                if outline?.canShape == true {
+                    Button("Add chapter") { Task { await addChapter() } }
+                        .keyboardShortcut("n", modifiers: [.command, .shift])
+                }
             }
             .opacity(0)
             .accessibilityHidden(true)
@@ -167,6 +176,44 @@ struct WorkView: View {
         selected = created
     }
 
+    /// A new chapter is untitled too — "Chapter 4" — and opens on a first
+    /// scene, so the writer lands on a page rather than on an empty heading.
+    /// Adding one needs the network, as adding a scene does.
+    private func addChapter() async {
+        let chapter: API.Chapter
+        do {
+            chapter = try await session.client.createChapter(workId: workId, title: "")
+        } catch {
+            outlineProblem = ToolProblem.message(error, fallback: "Could not add a chapter.")
+            return
+        }
+        // The chapter is made; a scene that fails to follow it leaves an empty
+        // chapter, which is still a real one — shown, not hidden.
+        let scene = try? await session.client.createScene(chapterId: chapter.id, title: "")
+        await load()
+        if let scene { selected = scene }
+    }
+
+    /// The web's rules for a scene's name. Trimmed; left as the default it was
+    /// shown as ("Scene 3"), or emptied, it stays untitled; unchanged, nothing
+    /// is sent.
+    private func rename(_ scene: API.Scene, to typed: String) async {
+        guard let next = Naming.renamed(typed: typed, shown: name(of: scene), current: scene.title)
+        else { return }
+        do {
+            let updated = try await session.client.updateScene(id: scene.id, title: next)
+            if selected?.id == scene.id {
+                selected = updated
+                // The open editor shows the new name without reloading — the
+                // caret and anything unsaved stay where they are.
+                editorState.scene?.title = updated.title
+            }
+            await load()
+        } catch {
+            outlineProblem = ToolProblem.message(error, fallback: "Could not rename that scene.")
+        }
+    }
+
     /// A scene's title, or "Scene 2" for where it sits in its chapter.
     private func name(of scene: API.Scene) -> String {
         guard Naming.isUntitled(scene.title) else { return scene.title }
@@ -207,6 +254,18 @@ struct WorkView: View {
                                 sizeClass == .regular && selected?.id == scene.id
                                     ? Color.accentColor.opacity(0.15) : nil
                             )
+                            // A long press, a right-click, or VoiceOver's actions:
+                            // one menu for all three, with room for more later.
+                            .contextMenu {
+                                if outline.canWrite(chapterId: chapter.id) {
+                                    Button("Rename", systemImage: "pencil") { startRenaming(scene) }
+                                }
+                            }
+                            .accessibilityActions {
+                                if outline.canWrite(chapterId: chapter.id) {
+                                    Button("Rename") { startRenaming(scene) }
+                                }
+                            }
                         }
                         Button {
                             Task { await addScene(to: chapter) }
@@ -228,9 +287,39 @@ struct WorkView: View {
                         }
                     }
                 }
+                // After the last chapter's "Add scene": where the next chapter goes.
+                if outline.canShape {
+                    Section {
+                        Button {
+                            Task { await addChapter() }
+                        } label: {
+                            Label("Add chapter", systemImage: "plus")
+                                .font(.footnote)
+                        }
+                        .accessibilityIdentifier("outline.addChapter")
+                    }
+                }
             } else {
                 ProgressView()
             }
+        }
+        .alert("Rename scene", isPresented: Binding(
+            get: { renaming != nil },
+            set: { if !$0 { renaming = nil } }
+        ), presenting: renaming) { scene in
+            TextField(name(of: scene), text: $newName)
+            Button("Rename") { Task { await rename(scene, to: newName) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Leave it empty to go back to its number.")
+        }
+        .alert("That did not work", isPresented: Binding(
+            get: { outlineProblem != nil },
+            set: { if !$0 { outlineProblem = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(outlineProblem ?? "")
         }
         .navigationTitle(outline?.title ?? title)
         .toolbar {
@@ -246,6 +335,13 @@ struct WorkView: View {
             }
         }
         .refreshable { await load() }
+    }
+
+    private func startRenaming(_ scene: API.Scene) {
+        // An untitled scene starts empty, its number showing as the hint, so
+        // typing gives it a name rather than adding to "Scene 3".
+        newName = Naming.isUntitled(scene.title) ? "" : scene.title
+        renaming = scene
     }
 
     /// Scenes in reading order, which is the order the keyboard walks them in.

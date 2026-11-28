@@ -112,6 +112,32 @@ final class EditorToolsTests: XCTestCase {
         XCTAssertFalse(book.canKeepNotebook)
     }
 
+    func testOnlyWritersOfTheWholeBookAddChapters() throws {
+        XCTAssertTrue(try outline(role: "owner").canShape)
+        XCTAssertTrue(try outline(role: "writer").canShape)
+        XCTAssertFalse(try outline(role: "writer", chapters: ["c1"]).canShape)
+        XCTAssertFalse(try outline(role: "editor").canShape)
+        XCTAssertFalse(try outline(role: "reader").canShape)
+    }
+
+    // MARK: - Renaming a scene (#93), by the web's rules
+
+    func testRenameKeepsWhatWasTyped() {
+        XCTAssertEqual(Naming.renamed(typed: "  The Arrival ", shown: "Scene 3", current: ""), "The Arrival")
+        XCTAssertEqual(Naming.renamed(typed: "Landfall", shown: "The Arrival", current: "The Arrival"), "Landfall")
+    }
+
+    func testEmptiedGoesBackToItsNumber() {
+        XCTAssertEqual(Naming.renamed(typed: "   ", shown: "The Arrival", current: "The Arrival"), "")
+    }
+
+    func testLeftAsShownChangesNothing() {
+        // The default it was shown as is not a name to save.
+        XCTAssertNil(Naming.renamed(typed: "Scene 3", shown: "Scene 3", current: ""))
+        XCTAssertNil(Naming.renamed(typed: "The Arrival", shown: "The Arrival", current: "The Arrival"))
+        XCTAssertNil(Naming.renamed(typed: "", shown: "Scene 3", current: ""))
+    }
+
     // MARK: - Search snippets
 
     func testSnippetMarksBecomeBold() {
