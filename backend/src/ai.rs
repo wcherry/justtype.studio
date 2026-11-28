@@ -536,7 +536,10 @@ mod tests {
         assert_eq!(scene_word_limit(100), 12);
         let scene = "word ".repeat(2500);
         let body = request_body("claude-opus-5-5", Scope::Scene, "Opening", &scene);
-        assert!(body["system"].as_str().unwrap().contains("at most 100 words"));
+        assert!(body["system"]
+            .as_str()
+            .unwrap()
+            .contains("at most 100 words"));
     }
 
     #[tokio::test]
