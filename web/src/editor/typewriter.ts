@@ -35,15 +35,20 @@ export const TypewriterScrolling = Extension.create<{ enabled: boolean; anchor: 
         view(view) {
           const recentre = () => {
             if (!extension.options.enabled) return
-            const scroller = view.dom.closest('.prose-scroll') as HTMLElement | null
+            // The app scrolls the page inside a panel. The editor the phone and
+            // tablet host scrolls the document itself, and what can be seen of
+            // it is whatever the keyboard leaves.
+            const panel = view.dom.closest('.prose-scroll') as HTMLElement | null
+            const scroller = panel ?? (document.scrollingElement as HTMLElement | null)
             if (!scroller) return
+            const height = panel ? panel.clientHeight : (window.visualViewport?.height ?? window.innerHeight)
             // A scroller with nothing to scroll would pin the first line to the
             // anchor and leave a gap above it.
-            if (scroller.scrollHeight <= scroller.clientHeight) return
+            if (scroller.scrollHeight <= height) return
 
             const caret = view.coordsAtPos(view.state.selection.head)
-            const box = scroller.getBoundingClientRect()
-            const target = box.top + box.height * extension.options.anchor
+            const top = panel ? panel.getBoundingClientRect().top : 0
+            const target = top + height * extension.options.anchor
             const delta = caret.top - target
             // Sub-pixel corrections are invisible and would fight the browser's
             // own rounding on every keystroke.

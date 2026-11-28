@@ -13,6 +13,13 @@ struct SceneEditorView: View {
     /// False for someone on the book to read or suggest, or handed other
     /// chapters: the text opens without a caret rather than refusing saves.
     var editable = true
+    /// Shared with the tools beside the page.
+    @ObservedObject var state: EditorState
+    let handle: EditorHandle
+    @Binding var tool: EditorTool?
+    @Binding var room: Bool
+    @Binding var focusMode: Bool
+    @Binding var typewriter: Bool
 
     @EnvironmentObject private var session: SessionStore
     @State private var scene: API.SceneWithContent?
@@ -28,6 +35,12 @@ struct SceneEditorView: View {
     /// server can refuse a write whose base has moved.
     @State private var baseHash: String?
     @State private var showConflict = false
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    /// The writing room's bar, brought down by a tap at the top edge.
+    @State private var showRoomBar = false
+    @State private var hideRoomBar: Task<Void, Never>?
+    @State private var keyboardUp = false
 
     enum SaveState {
         case idle, dirty, saving, saved, queued, conflict
@@ -47,7 +60,7 @@ struct SceneEditorView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let problem {
+            if let problem, !room {
                 Label(problem, systemImage: "exclamationmark.triangle")
                     .font(.footnote)
                     .padding(12)
@@ -55,7 +68,7 @@ struct SceneEditorView: View {
                     .background(.yellow.opacity(0.15))
             }
 
-            if !editable {
+            if !editable && !room {
                 Label("Read only — this chapter is not yours to change.", systemImage: "lock")
                     .font(.footnote)
                     .padding(12)
@@ -72,14 +85,42 @@ struct SceneEditorView: View {
                     words = count
                     scheduleSave()
                 },
-                onSelection: { activeMarks = $0.marks },
-                onProblem: { problem = $0 }
+                onSelection: { selection in
+                    activeMarks = selection.marks
+                    state.selection = selection
+                },
+                onProblem: { problem = $0 },
+                options: WebEditorView.Options(focus: focusMode, typewriter: typewriter, room: room),
+                handle: handle,
+                onKey: { key in
+                    switch key {
+                    case "room": room.toggle()
+                    case "escape": if room { room = false }
+                    default: break
+                    }
+                }
             )
 
-            if editable {
+            // In the writing room the bar comes back only while the on-screen
+            // keyboard is up: a hardware keyboard has the shortcuts.
+            if editable && (!room || keyboardUp) {
                 FormatBar(active: activeMarks) { send($0) }
             }
         }
+        .overlay(alignment: .top) {
+            if room { roomBar }
+        }
+        #if os(iOS)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            keyboardUp = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            keyboardUp = false
+        }
+        .toolbar(room ? .hidden : .automatic, for: .navigationBar, .tabBar)
+        .statusBarHidden(room)
+        .persistentSystemOverlays(room ? .hidden : .automatic)
+        #endif
         // The shortcuts a writer with a keyboard already has muscle memory
         // for. The web view swallows ⌘B itself when it has focus; these are
         // for the rest of the time, and for an iPad's Command key overlay.
@@ -90,8 +131,16 @@ struct SceneEditorView: View {
                 Button("Underline") { send("underline") }.keyboardShortcut("u")
                 Button("Save now") { Task { await save(createRevision: true) } }
                     .keyboardShortcut("s")
+                // The web's shortcut, for when the page does not have the keyboard.
+                Button("Writing room") { room.toggle() }
+                    .keyboardShortcut("f", modifiers: [.command, .shift])
+                if room {
+                    Button("Leave the writing room") { room = false }
+                        .keyboardShortcut(.escape, modifiers: [])
+                }
             }
             .opacity(0)
+            .accessibilityHidden(true)
         }
         // An untitled scene keeps the name it was opened under, "Scene 2".
         .navigationTitle(scene.map { Naming.isUntitled($0.title) ? title : $0.title } ?? title)
@@ -118,21 +167,179 @@ struct SceneEditorView: View {
             Text("Another device saved this scene while you were editing. Your text is still here until you choose.")
         }
         .toolbar {
-            ToolbarItem(placement: .automatic) {
-                HStack(spacing: 10) {
-                    Text("\(words) words")
-                    Text(saveState.label)
-                        .foregroundStyle(saveState == .conflict ? .orange : .secondary)
+            if !room {
+                ToolbarItem(placement: .automatic) {
+                    HStack(spacing: 10) {
+                        Text("\(words) words")
+                        Text(saveState.label)
+                            .foregroundStyle(saveState == .conflict ? .orange : .secondary)
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 }
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                ToolbarItemGroup(placement: .primaryAction) { toolButtons }
             }
+        }
+        .onAppear {
+            state.flush = { await flush() }
+            state.reload = { await load() }
+        }
+        .onChange(of: words) { state.words = words }
+        .onChange(of: saveState) {
+            state.saveLabel = saveState.label
+            state.unsent = saveState == .queued || saveState == .conflict
         }
         .task { await load() }
         .onDisappear {
             saveTask?.cancel()
             if saveState == .dirty { Task { await save(createRevision: true) } }
         }
+    }
+
+    // MARK: - Tools
+
+    private var assistantOn: Bool { session.features?.assistant ?? false }
+
+    private func available(_ candidate: EditorTool) -> Bool {
+        candidate != .assistant || assistantOn
+    }
+
+    private func choose(_ candidate: EditorTool) {
+        if candidate == .room {
+            room = true
+        } else {
+            tool = tool == candidate ? nil : candidate
+        }
+    }
+
+    /// An iPad has room for the web's six buttons; a phone gets them in More.
+    @ViewBuilder
+    private var toolButtons: some View {
+        if sizeClass == .regular {
+            ForEach(EditorTool.allCases.filter(available)) { candidate in
+                Button {
+                    choose(candidate)
+                } label: {
+                    Label(candidate.title, systemImage: candidate.icon)
+                }
+                .disabled(candidate == .scene && scene == nil)
+                .accessibilityHint(candidate.hint)
+                .accessibilityAddTraits(tool == candidate ? .isSelected : [])
+                .accessibilityIdentifier("tool.\(candidate.rawValue)")
+            }
+            Menu {
+                roomMenu
+            } label: {
+                Label("More", systemImage: "ellipsis.circle")
+            }
+            .accessibilityIdentifier("tool.more")
+        } else {
+            Menu {
+                ForEach(EditorTool.allCases.filter(available)) { candidate in
+                    Button {
+                        choose(candidate)
+                    } label: {
+                        Label(candidate.title, systemImage: candidate.icon)
+                    }
+                    .disabled(candidate == .scene && scene == nil)
+                }
+                Divider()
+                Toggle("Focus on the paragraph", isOn: $focusMode)
+                Toggle("Typewriter scrolling", isOn: $typewriter)
+            } label: {
+                Label("More", systemImage: "ellipsis.circle")
+            }
+            .accessibilityIdentifier("tool.more")
+        }
+    }
+
+    /// The web's View menu: the room, and the two ways of writing in it.
+    @ViewBuilder
+    private var roomMenu: some View {
+        Button {
+            room = true
+        } label: {
+            Label("Writing room", systemImage: EditorTool.room.icon)
+        }
+        .keyboardShortcut("f", modifiers: [.command, .shift])
+        Toggle("Focus on the paragraph", isOn: $focusMode)
+        Toggle("Typewriter scrolling", isOn: $typewriter)
+    }
+
+    /// The writing room's one control. Out of the way until a tap at the top
+    /// edge brings it down; always there for VoiceOver, which cannot tap a
+    /// strip it cannot see. The words' safety is never hidden.
+    @ViewBuilder
+    private var roomBar: some View {
+        let visible = showRoomBar || voiceOver
+        VStack(spacing: 6) {
+            if visible {
+                HStack(spacing: 12) {
+                    Text("\(words) words")
+                    if !saveState.label.isEmpty { Text(saveState.label) }
+                    Spacer()
+                    Button {
+                        room = false
+                    } label: {
+                        Label("Leave the writing room", systemImage: "arrow.down.right.and.arrow.up.left")
+                            .labelStyle(.iconOnly)
+                            .padding(8)
+                    }
+                    .accessibilityLabel("Leave the writing room")
+                    .accessibilityIdentifier("room.leave")
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 4)
+                .background(.thinMaterial, in: Capsule())
+                .padding(.horizontal)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            } else {
+                // A strip to tap, not a control to look at.
+                Color.clear
+                    .frame(height: 28)
+                    .contentShape(Rectangle())
+                    .onTapGesture { revealRoomBar() }
+                    .accessibilityHidden(true)
+            }
+            if saveState == .queued || saveState == .conflict {
+                Label(saveState.label, systemImage: saveState == .conflict ? "exclamationmark.triangle" : "icloud.slash")
+                    .font(.caption)
+                    .foregroundStyle(saveState == .conflict ? .orange : .secondary)
+                    .padding(.horizontal, 10).padding(.vertical, 3)
+                    .background(.thinMaterial, in: Capsule())
+            }
+            if let problem {
+                Label(problem, systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .padding(.horizontal, 10).padding(.vertical, 3)
+                    .background(.yellow.opacity(0.2), in: Capsule())
+            }
+        }
+        .padding(.top, 4)
+        .animation(.easeOut(duration: 0.2), value: visible)
+    }
+
+    private func revealRoomBar() {
+        showRoomBar = true
+        hideRoomBar?.cancel()
+        hideRoomBar = Task {
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
+            showRoomBar = false
+        }
+    }
+
+    /// Lands unsaved typing now, as a checkpoint. False when the words are
+    /// still only on this device, or the scene changed elsewhere.
+    private func flush() async -> Bool {
+        guard editable else { return true }
+        saveTask?.cancel()
+        if saveState == .dirty || saveState == .saving || saveState == .queued {
+            await save(createRevision: true)
+        }
+        return saveState == .saved || saveState == .idle
     }
 
     private func send(_ name: String) {
@@ -148,10 +355,15 @@ struct SceneEditorView: View {
         // worst thing an offline mode can do.
         guard let loaded = await session.sync.scene(id: sceneId) else { return }
         scene = loaded.scene
+        state.scene = loaded.scene
         baseHash = loaded.scene.contentHash
         document = loaded.scene.content
         words = loaded.scene.content.wordCount
         saveState = await session.sync.pending(for: sceneId) == nil ? .idle : .queued
+        // The state is the work's, and still says what the last scene said.
+        state.words = words
+        state.saveLabel = saveState.label
+        state.unsent = saveState == .queued
         await session.refreshPendingCount()
         // So "start writing" comes back here, and the widget knows whose
         // words it is counting.

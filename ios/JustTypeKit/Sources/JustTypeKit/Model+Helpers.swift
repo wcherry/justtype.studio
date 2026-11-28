@@ -32,6 +32,36 @@ public extension API.OutlineResponse {
         case .editor, .reader: return false
         }
     }
+
+    /// The web's ranks, for the questions that are "at least this much".
+    private var rank: Int {
+        switch access?.role ?? .owner {
+        case .reader: 0
+        case .editor: 1
+        case .writer: 2
+        case .owner: 3
+        }
+    }
+
+    /// Whether the caller's chapters are all of them, or this one is among theirs.
+    private func within(_ chapterId: String) -> Bool {
+        access?.chapterIds.map { $0.contains(chapterId) } ?? true
+    }
+
+    /// Propose changes and keep the to-do list for this chapter: editors too.
+    func canSuggest(chapterId: String) -> Bool {
+        rank >= 1 && within(chapterId)
+    }
+
+    /// Keep the to-do list at all: anyone who may propose changes somewhere.
+    var canKeepTasks: Bool { rank >= 1 }
+
+    /// Change the notebook — the people, places and notes behind the book.
+    /// Writing, not suggesting: the server asks for write access.
+    var canKeepNotebook: Bool { rank >= 2 }
+
+    /// Snapshots, publications and who is on the book.
+    var isOwner: Bool { (access?.role ?? .owner) == .owner }
 }
 
 public extension API.Visibility {

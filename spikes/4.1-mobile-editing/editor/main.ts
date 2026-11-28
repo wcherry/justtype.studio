@@ -11,6 +11,12 @@
 import { Editor } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
 import Underline from '@tiptap/extension-underline'
+// The web app's own, so focus and typewriter behave the same on every device,
+// and a suggestion lands in the text by the same rules.
+import { FocusMode } from '../../../web/src/editor/focusMode'
+import { TypewriterScrolling } from '../../../web/src/editor/typewriter'
+import { applySuggestion, snapshot } from '../../../web/src/editor/assist'
+import type { AssistRange } from '../../../web/src/editor/assist'
 
 type Outbound =
   | { kind: 'ready' }
@@ -18,6 +24,8 @@ type Outbound =
   | { kind: 'selection'; from: number; to: number; marks: string[]; quote: string }
   /** Reader mode: which page of how many, for the progress dots. */
   | { kind: 'pages'; page: number; pages: number }
+  /** A key the app acts on, pressed while the page has the keyboard. */
+  | { kind: 'key'; key: 'room' | 'escape' }
 
 declare global {
   interface Window {
@@ -34,6 +42,16 @@ declare global {
         paged?: boolean
       }) => void
       turn: (by: number) => void
+      /** Dim all but the paragraph being written; hold the caret at one height. */
+      setOptions: (options: { focus?: boolean; typewriter?: boolean; room?: boolean }) => void
+      /** Selects a range and brings it into view. */
+      select: (from: number, to: number) => void
+      /** Selects the first place these words appear, ignoring case. False if nowhere. */
+      selectText: (query: string) => boolean
+      /** What the assistant is handed: the passage, and the scene either side. */
+      snapshot: () => ReturnType<typeof snapshot>
+      /** Puts a suggestion in as one undoable step; a reason when it cannot. */
+      apply: (range: AssistRange, text: string, continuing: boolean) => string | null
     }
     webkit?: { messageHandlers?: { justtype?: { postMessage: (m: unknown) => void } } }
     /** Set by the harness when this runs in a browser rather than in the app. */
@@ -49,7 +67,7 @@ function send(message: Outbound) {
 
 const editor = new Editor({
   element: document.querySelector('#editor')!,
-  extensions: [StarterKit, Underline],
+  extensions: [StarterKit, Underline, FocusMode, TypewriterScrolling],
   content: { type: 'doc', content: [{ type: 'paragraph' }] },
   onUpdate({ editor }) {
     send({
@@ -121,7 +139,50 @@ window.justtype = {
       case 'redo': chain.redo().run(); break
     }
   },
-  setEditable: (editable) => editor.setEditable(editable),
+  // `false`: switching the caret on is not an edit. Left to its default,
+  // TipTap reports one, and every scene opened was saved straight back.
+  setEditable: (editable) => editor.setEditable(editable, false),
+
+  setOptions: ({ focus, typewriter, room }) => {
+    const option = (name: string, enabled: boolean | undefined) => {
+      const extension = editor.extensionManager.extensions.find((e) => e.name === name)
+      if (extension && enabled !== undefined) extension.options.enabled = enabled
+    }
+    option('focusMode', focus)
+    option('typewriterScrolling', typewriter)
+    if (room !== undefined) document.body.classList.toggle('room', room)
+    // Both read their option when the view next updates; this is that update.
+    editor.view.dispatch(editor.state.tr)
+  },
+
+  select: (from, to) => {
+    const size = editor.state.doc.content.size
+    const clamp = (n: number) => Math.max(0, Math.min(n, size))
+    editor.chain().focus().setTextSelection({ from: clamp(from), to: clamp(to) }).scrollIntoView().run()
+  },
+
+  selectText: (query) => {
+    const wanted = query.trim().toLowerCase()
+    if (!wanted) return false
+    let found: { from: number; to: number } | null = null
+    // Block by block, so a match never spans the gap between two paragraphs,
+    // and the positions are ProseMirror's rather than a string's.
+    editor.state.doc.descendants((node, pos) => {
+      if (found) return false
+      if (!node.isTextblock) return true
+      const text = node.textBetween(0, node.content.size, undefined, '\ufffc')
+      const at = text.toLowerCase().indexOf(wanted)
+      if (at >= 0) found = { from: pos + 1 + at, to: pos + 1 + at + wanted.length }
+      return false
+    })
+    if (!found) return false
+    window.justtype.select(found.from, found.to)
+    return true
+  },
+
+  snapshot: () => snapshot(editor as never),
+
+  apply: (range, text, continuing) => applySuggestion(editor as never, range, text, { continuing }),
 
   /**
    * Reading is not writing. The controls are the ones a reader reaches for —
@@ -179,6 +240,18 @@ function reportPages() {
     pages: Math.max(1, Math.ceil(element.scrollWidth / width)),
   })
 }
+
+// The app's own keys for the writing room. Caught here because a focused web
+// view keeps the keyboard to itself; the app's shortcuts never hear them.
+document.addEventListener('keydown', (event) => {
+  const mod = event.metaKey || event.ctrlKey
+  if (mod && event.shiftKey && event.key.toLowerCase() === 'f') {
+    event.preventDefault()
+    send({ kind: 'key', key: 'room' })
+  } else if (event.key === 'Escape') {
+    send({ kind: 'key', key: 'escape' })
+  }
+})
 
 window.addEventListener('resize', reportPages)
 document.addEventListener('scroll', reportPages, { capture: true, passive: true })

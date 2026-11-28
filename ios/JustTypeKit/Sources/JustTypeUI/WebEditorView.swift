@@ -38,6 +38,12 @@ public struct WebEditorView: ViewRepresentable {
     var onProblem: ((String) -> Void)?
     /// Formatting commands the toolbar sends down. Changing the value sends it.
     var command: Command?
+    /// Focus mode, typewriter scrolling and the writing room's column.
+    var options: Options?
+    /// For asking the page things and waiting for the answer.
+    var handle: EditorHandle?
+    /// A key the app acts on, pressed while the page has the keyboard.
+    var onKey: ((String) -> Void)?
 
     /// What the reader has their finger on.
     public struct Selection: Equatable, Sendable {
@@ -72,6 +78,19 @@ public struct WebEditorView: ViewRepresentable {
         }
     }
 
+    /// How the page behaves while writing, rather than how it reads.
+    public struct Options: Equatable {
+        public var focus: Bool
+        public var typewriter: Bool
+        public var room: Bool
+
+        public init(focus: Bool = false, typewriter: Bool = false, room: Bool = false) {
+            self.focus = focus
+            self.typewriter = typewriter
+            self.room = room
+        }
+    }
+
     public struct Command: Equatable {
         let name: String
         /// So that pressing bold twice sends two commands rather than one.
@@ -91,8 +110,14 @@ public struct WebEditorView: ViewRepresentable {
         onChange: @escaping (API.DocNode, Int) -> Void = { _, _ in },
         onSelection: @escaping (Selection) -> Void = { _ in },
         onPages: ((Int, Int) -> Void)? = nil,
-        onProblem: ((String) -> Void)? = nil
+        onProblem: ((String) -> Void)? = nil,
+        options: Options? = nil,
+        handle: EditorHandle? = nil,
+        onKey: ((String) -> Void)? = nil
     ) {
+        self.options = options
+        self.handle = handle
+        self.onKey = onKey
         self.document = document
         self.command = command
         self.editable = editable
@@ -144,6 +169,7 @@ public struct WebEditorView: ViewRepresentable {
             webView.scrollView.keyboardDismissMode = .interactive
         #endif
         context.coordinator.webView = webView
+        handle?.webView = webView
 
         webView.load(URLRequest(url: EditorSchemeHandler.pageURL))
         return webView
@@ -173,6 +199,10 @@ public struct WebEditorView: ViewRepresentable {
             context.coordinator.lastTypography = typography
             context.coordinator.apply(typography)
         }
+        if context.coordinator.loaded, let options, context.coordinator.lastOptions != options {
+            context.coordinator.apply(options)
+        }
+        handle?.webView = webView
     }
 
     public final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
@@ -184,6 +214,16 @@ public struct WebEditorView: ViewRepresentable {
         var lastCommand: Command?
         var lastEditable: Bool?
         var lastTypography: Typography?
+        var lastOptions: Options?
+
+        func apply(_ options: Options) {
+            lastOptions = options
+            webView?.callAsyncJavaScript(
+                "window.justtype.setOptions({focus, typewriter, room})",
+                arguments: ["focus": options.focus, "typewriter": options.typewriter, "room": options.room],
+                in: nil, in: .page, completionHandler: nil
+            )
+        }
 
         func apply(_ typography: Typography) {
             let script = "window.justtype.setTypography({size: \(typography.size),"
@@ -208,7 +248,9 @@ public struct WebEditorView: ViewRepresentable {
                 let json = String(data: data, encoding: .utf8)
             else { return }
             pushed = document
-            webView?.evaluateJavaScript("window.justtype.load(\(json))")
+            webView?.evaluateJavaScript("window.justtype.load(\(json))") { [weak self] _, _ in
+                Task { @MainActor in self?.parent.handle?.loaded(document) }
+            }
         }
 
         public func webView(
@@ -262,6 +304,7 @@ public struct WebEditorView: ViewRepresentable {
                     lastTypography = typography
                     apply(typography)
                 }
+                if let options = parent.options { apply(options) }
             case "change":
                 guard
                     let raw = body["doc"],
@@ -283,9 +326,114 @@ public struct WebEditorView: ViewRepresentable {
                 )
             case "pages":
                 parent.onPages?(body["page"] as? Int ?? 1, body["pages"] as? Int ?? 1)
+            case "key":
+                if let key = body["key"] as? String { parent.onKey?(key) }
             default:
                 break
             }
+        }
+    }
+}
+
+/// Questions for the page that want an answer: what is selected and around it,
+/// and putting text back. Held by the view that owns the editor, and handed to
+/// the panels beside it, so none of them needs the web view itself.
+///
+/// Arguments go across as values rather than spliced into a script, so a quote
+/// in someone's paragraph cannot end the string it sits in.
+@MainActor
+public final class EditorHandle {
+    fileprivate(set) weak var webView: WKWebView?
+    /// Words to find once the scene being opened is on the page.
+    private var pendingFind: String?
+
+    public init() {}
+
+    /// A range, and the text it held when the assistant was asked about it.
+    public struct Range: Equatable, Sendable {
+        public let from: Int
+        public let to: Int
+        public let original: String
+    }
+
+    /// What the assistant is handed: the passage, and the scene either side.
+    public struct Snapshot: Equatable, Sendable {
+        public let range: Range
+        public let before: String
+        public let selection: String
+        public let after: String
+    }
+
+    public func select(from: Int, to: Int) async {
+        _ = try? await webView?.callAsyncJavaScript(
+            // Always a value back: the async form of this call has been known
+            // to trap on a script that returns nothing.
+            "window.justtype.select(from, to); return true",
+            arguments: ["from": from, "to": to], in: nil, contentWorld: .page
+        )
+    }
+
+    /// Selects the first place the words appear. False when they are nowhere
+    /// in the scene, or the page is not up yet.
+    @discardableResult
+    public func selectText(_ query: String) async -> Bool {
+        let found = try? await webView?.callAsyncJavaScript(
+            "return window.justtype.selectText(query)",
+            arguments: ["query": query], in: nil, contentWorld: .page
+        )
+        return (found as? Bool) ?? false
+    }
+
+    /// Finds these words once the next scene is on the page: opening a scene
+    /// and finding in it are one gesture to the writer.
+    public func findWhenLoaded(_ query: String) {
+        pendingFind = query
+    }
+
+    func loaded(_ document: API.DocNode) {
+        guard document != .empty, let query = pendingFind else { return }
+        pendingFind = nil
+        Task { await selectText(query) }
+    }
+
+    public func snapshot() async -> Snapshot? {
+        guard
+            let raw = try? await webView?.callAsyncJavaScript(
+                "return window.justtype.snapshot()", arguments: [:], in: nil, contentWorld: .page
+            ),
+            let value = raw as? [String: Any],
+            let range = value["range"] as? [String: Any]
+        else { return nil }
+        return Snapshot(
+            range: Range(
+                from: range["from"] as? Int ?? 0,
+                to: range["to"] as? Int ?? 0,
+                original: range["original"] as? String ?? ""
+            ),
+            before: value["before"] as? String ?? "",
+            selection: value["selection"] as? String ?? "",
+            after: value["after"] as? String ?? ""
+        )
+    }
+
+    /// Puts a suggestion in place of its range as one undoable step. Nil when
+    /// it went in; otherwise why it could not — the text has moved on.
+    public func apply(_ text: String, at range: Range, continuing: Bool) async -> String? {
+        guard let webView else { return "The editor is not ready." }
+        do {
+            let problem = try await webView.callAsyncJavaScript(
+                "return window.justtype.apply({from, to, original}, text, continuing) ?? ''",
+                arguments: [
+                    "from": range.from, "to": range.to, "original": range.original,
+                    "text": text, "continuing": continuing,
+                ],
+                in: nil, contentWorld: .page
+            )
+            // An empty answer is the page saying it went in.
+            guard let problem = problem as? String, !problem.isEmpty else { return nil }
+            return problem
+        } catch {
+            return error.localizedDescription
         }
     }
 }
