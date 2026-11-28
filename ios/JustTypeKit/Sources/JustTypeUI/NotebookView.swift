@@ -169,10 +169,11 @@ struct NotebookView: View {
         let others = entries.filter { $0.kind != kind }
         let ofKind = entries.filter { $0.kind == kind }.sorted { (rank[$0.id] ?? 0) < (rank[$1.id] ?? 0) }
         entries = others + ofKind
-        let kind = kind
+        // The kind as it is now, should the writer switch tabs before this lands.
+        let movedKind = kind
         Task {
             do {
-                _ = try await session.client.reorderEntries(workId: context.workId, kind: kind, ids: ids)
+                _ = try await session.client.reorderEntries(workId: context.workId, kind: movedKind, ids: ids)
             } catch {
                 problem = ToolProblem.message(error, fallback: "Could not keep that order.")
                 await load()
