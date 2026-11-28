@@ -2005,3 +2005,14 @@ a.button { display: inline-block; padding: 4px 10px; border: 1px solid var(--lin
 .admin__filters input, .admin__filters select, .admin__filters button { width: auto; }
 .admin__filters input[type='search'] { min-width: 200px; }
 .admin__add input { width: auto; }
+
+/* The one button that matters right now — a save with something to save.
+   Filled with the accent, and heavier, so it does not rest on colour alone. */
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--paper);
+  font-weight: 600;
+}
+button.primary:hover:not(:disabled) { filter: brightness(1.08); }
+button.primary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

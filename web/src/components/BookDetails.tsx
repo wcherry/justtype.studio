@@ -10,6 +10,16 @@ interface Props {
 
 const ROLES: ContributorBody['role'][] = ['editor', 'translator', 'illustrator', 'co-author']
 
+const EMPTY = {
+  language: '',
+  textDirection: '',
+  description: '',
+  publisher: '',
+  published: '',
+  identifier: '',
+  keywords: '',
+}
+
 /**
  * What a book says about itself when it is published: its language, a
  * description, who else worked on it, and its cover. These end up in the
@@ -20,24 +30,20 @@ const ROLES: ContributorBody['role'][] = ['editor', 'translator', 'illustrator',
  */
 export function BookDetails({ workId }: Props) {
   const [details, setDetails] = useState<MetadataResponse | null>(null)
-  const [draft, setDraft] = useState({
-    language: '',
-    textDirection: '',
-    description: '',
-    publisher: '',
-    published: '',
-    identifier: '',
-    keywords: '',
-  })
+  const [draft, setDraft] = useState(EMPTY)
   const [contributors, setContributors] = useState<ContributorBody[]>([])
+  /** The form as it was last loaded or saved, to tell what is unsaved. */
+  const [baseline, setBaseline] = useState<{ draft: typeof EMPTY; contributors: ContributorBody[] }>({
+    draft: EMPTY,
+    contributors: [],
+  })
   const [cover, setCover] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
 
   const show = (d: MetadataResponse) => {
-    setDetails(d)
-    setDraft({
+    const next = {
       // A book with no language yet is offered the writer's own; it is saved
       // with the rest of the form.
       language: d.language ?? uiLanguage(),
@@ -47,9 +53,17 @@ export function BookDetails({ workId }: Props) {
       published: d.published ?? '',
       identifier: d.identifier ?? '',
       keywords: d.keywords.join(', '),
-    })
+    }
+    setDetails(d)
+    setDraft(next)
     setContributors(d.contributors)
+    setBaseline({ draft: next, contributors: d.contributors })
   }
+
+  const dirty =
+    (Object.keys(draft) as (keyof typeof draft)[]).some((key) => draft[key] !== baseline.draft[key]) ||
+    contributors.length !== baseline.contributors.length ||
+    contributors.some((c, i) => c.name !== baseline.contributors[i].name || c.role !== baseline.contributors[i].role)
 
   useEffect(() => {
     let live = true
@@ -107,7 +121,8 @@ export function BookDetails({ workId }: Props) {
     setBusy(true)
     setError(null)
     try {
-      show(await bookDetails.setCover(workId, file))
+      // The cover is kept on its own; what is typed in the form stays a draft.
+      setDetails(await bookDetails.setCover(workId, file))
     } catch (e) {
       setError(e instanceof ApiError || e instanceof Error ? e.message : 'Could not use that image')
     } finally {
@@ -139,7 +154,7 @@ export function BookDetails({ workId }: Props) {
             <button
               type="button"
               disabled={busy}
-              onClick={async () => show(await bookDetails.removeCover(workId))}
+              onClick={async () => setDetails(await bookDetails.removeCover(workId))}
             >
               Remove
             </button>
@@ -237,7 +252,9 @@ export function BookDetails({ workId }: Props) {
       </fieldset>
 
       {error && <p className="error">{error}</p>}
-      <button type="submit" disabled={busy}>{saved ? 'Saved' : 'Save details'}</button>
+      <button type="submit" className={dirty ? 'primary' : undefined} disabled={busy}>
+        {saved && !dirty ? 'Saved' : 'Save details'}
+      </button>
     </form>
   )
 }

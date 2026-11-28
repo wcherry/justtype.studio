@@ -15,6 +15,16 @@ interface Props {
   beforeGenerate?: () => Promise<unknown>
 }
 
+/** The details as the server keeps them, in the form's terms. */
+function kept(scene: Scene) {
+  return {
+    summary: scene.summary ?? '',
+    pov: scene.pov ?? '',
+    location: scene.location ?? '',
+    storyDate: scene.storyDate ?? '',
+  }
+}
+
 /**
  * The card behind the scene: what it is about, who is in it, where and when.
  *
@@ -24,12 +34,7 @@ interface Props {
 export function SceneDetails({
   scene, onSaved, onSplit, onMerge, canMerge, canGenerate = false, beforeGenerate,
 }: Props) {
-  const [draft, setDraft] = useState({
-    summary: scene.summary ?? '',
-    pov: scene.pov ?? '',
-    location: scene.location ?? '',
-    storyDate: scene.storyDate ?? '',
-  })
+  const [draft, setDraft] = useState(() => kept(scene))
   const [saved, setSaved] = useState(false)
   const [busy, setBusy] = useState(false)
   const { user, updateUser } = useAuth()
@@ -39,19 +44,25 @@ export function SceneDetails({
   /** What the summary said before one was written for it, to put back. */
   const [replaced, setReplaced] = useState<string | null>(null)
 
+  // The card shows what is kept: after a save, and when the scene changes
+  // underneath it. Saving changes those values too, so this alone must not
+  // take the *Saved* away.
+  useEffect(() => {
+    setDraft(kept(scene))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scene.id, scene.summary, scene.pov, scene.location, scene.storyDate])
+
   // A different scene means a different card.
   useEffect(() => {
-    setDraft({
-      summary: scene.summary ?? '',
-      pov: scene.pov ?? '',
-      location: scene.location ?? '',
-      storyDate: scene.storyDate ?? '',
-    })
     setSaved(false)
     setReplaced(null)
     setAsking(false)
     setGenerateError(null)
-  }, [scene.id, scene.summary, scene.pov, scene.location, scene.storyDate])
+  }, [scene.id])
+
+  /** Something typed, or written by Claude, that is not kept yet. */
+  const savedValues = kept(scene)
+  const dirty = (Object.keys(draft) as (keyof typeof draft)[]).some((key) => draft[key] !== savedValues[key])
 
   const field = (key: keyof typeof draft, value: string) => {
     setDraft((current) => ({ ...current, [key]: value }))
@@ -181,7 +192,9 @@ export function SceneDetails({
         <span className="field__hint">Free text — fiction rarely runs on a calendar.</span>
       </label>
 
-      <button type="submit" disabled={busy}>{saved ? 'Saved' : 'Save details'}</button>
+      <button type="submit" className={dirty ? 'primary' : undefined} disabled={busy}>
+        {saved && !dirty ? 'Saved' : 'Save details'}
+      </button>
 
       <div className="scene-details__structure">
         <h4>Structure</h4>
